@@ -19,9 +19,9 @@
   "homepage": "https://glisse.kelvinzhang.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/0kzh/glisse.git"
+    "url": "git+https://github.com/AetlaDev/glisse.git"
   },
-  "bugs": "https://github.com/0kzh/glisse/issues",
+  "bugs": "https://github.com/AetlaDev/glisse/issues",
   "type": "module",
   "sideEffects": [
     "*.css",
