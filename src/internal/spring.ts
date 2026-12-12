@@ -2,7 +2,8 @@ export interface Spring {
   paint(): void;
   /** Heads for `target`: at once if `instant`, and thrown at `velocity`, in its units a second, where a drag let go of it. */
   set(target: number, instant?: boolean, velocity?: number): void;
-  tune(stiffness: number, damping: number): void;
+  /** Sets how hard it pulls and how fast it may go, in its units a second, unless `limit` is left out. */
+  tune(stiffness: number, damping: number, limit?: number): void;
   stop(): void;
 }
 
@@ -12,6 +13,7 @@ interface State {
   velocity: number;
   stiffness: number;
   damping: number;
+  limit: number;
   paint: (value: number) => void;
 }
 
@@ -29,10 +31,43 @@ export function within(since: number, span: number): boolean {
   const ago = Date.now() - since;
   return ago >= 0 && ago < span;
 }
+
+/** How fast a pointer is moving, for throwing a spring it lets go of. */
+export interface Speed {
+  /** Notes where the pointer is, in the spring's units, now. */
+  sample(position: number): void;
+  /** Its speed in units a second, or 0 if it had rested before now. */
+  read(): number;
+}
+
+/**
+ * Follows a pointer's speed. A drag let go of while still moving throws its
+ * spring at this speed, so what it moved carries past where it was dropped
+ * and settles back into place.
+ */
+export function createSpeed(): Speed {
+  let at = 0;
+  let from = 0;
+  let speed = 0;
+  return {
+    sample(position) {
+      const now = performance.now();
+      const dt = now - at;
+      // A sample long after the last is a pointer that rested, not one moving
+      // slowly: the speed starts again, from nothing.
+      if (dt > 0 && dt < 64) speed += 0.4 * (((position - from) / dt) * 1000 - speed);
+      else if (dt >= 64) speed = 0;
+      at = now;
+      from = position;
+    },
+    read: () => (performance.now() - at < 80 ? speed : 0),
+  };
+}
 let frame = 0;
 let last = 0;
 
 function advance(s: State, dt: number): void {
+  const from = s.value;
   const x = s.value - s.target;
   const v = s.velocity;
   const half = s.damping / 2;
@@ -58,6 +93,15 @@ function advance(s: State, dt: number): void {
     const sin = Math.sin(omega * dt);
     s.value = s.target + decay * (x * cos + ((v + half * x) / omega) * sin);
     s.velocity = decay * (v * cos - ((half * v + s.stiffness * x) / omega) * sin);
+  }
+
+  // Held to a speed it covers no more ground than that in a frame: it never
+  // gets faster for a longer way, only takes longer to get there.
+  const step = s.value - from;
+  const most = s.limit * dt;
+  if (Math.abs(step) > most) {
+    s.value = from + Math.sign(step) * most;
+    s.velocity = Math.sign(step) * s.limit;
   }
 }
 
@@ -88,7 +132,7 @@ export function createSpring(
   damping: number,
   paint: (value: number) => void,
 ): Spring {
-  const s: State = { value, target: value, velocity: 0, stiffness, damping, paint };
+  const s: State = { value, target: value, velocity: 0, stiffness, damping, limit: Infinity, paint };
   return {
     paint: () => paint(s.value),
     set(target, instant = false, velocity) {
@@ -110,9 +154,10 @@ export function createSpring(
         frame = requestAnimationFrame(tick);
       }
     },
-    tune(nextStiffness, nextDamping) {
+    tune(nextStiffness, nextDamping, nextLimit = Infinity) {
       s.stiffness = nextStiffness;
       s.damping = nextDamping;
+      s.limit = nextLimit;
     },
     stop: () => {
       moving.delete(s);

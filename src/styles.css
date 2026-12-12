@@ -1220,6 +1220,15 @@
 }
 
 .lg-switch-thumb {
+  /* Held, the thumb is clear glass: its white ring and sheen, drawn for an
+     opaque knob, would read as a lit edge of their own, so they give way as
+     it lifts to the light on the lens. */
+  box-shadow:
+    0 6px 24px rgb(0 0 0 / 0.2),
+    inset 0 0 0 1.5px rgb(255 255 255 / calc(0.5 - 0.3 * var(--lg-lift, 0))),
+    inset 0 2px 1px rgb(255 255 255 / calc(0.45 - 0.28 * var(--lg-lift, 0))),
+    inset 2px 7px 24px rgb(0 0 0 / 0.09),
+    inset -2px -7px 24px rgb(255 255 255 / 0.16);
   top: 50%;
   left: calc(-21.95px * var(--lg-scale));
   width: calc(146px * var(--lg-scale));
@@ -1265,10 +1274,12 @@
 
 /* Ends under the middle of the thumb, where a lifted thumb shows it. It's
    rounded rather than clipped by the track, since Safari can't refract
-   content clipped round its corners. */
+   content clipped round its corners. Dragged, the thumb, the fill and the
+   track it magnifies are drawn where the spring has it (--lg-shown, see
+   slider.tsx), and at the value itself (--lg-progress) otherwise. */
 .lg-slider-fill {
   display: block;
-  width: calc((100% - 36px) * var(--lg-progress) + 18px);
+  width: calc((100% - 36px) * var(--lg-shown, var(--lg-progress)) + 18px);
   height: 100%;
   border-radius: inherit;
   background: var(--lg-fill);
@@ -1295,7 +1306,7 @@
    the thumb to the end of the track, so through the thumb an empty slider
    shows no fill and a full one no bare track. */
 .lg-slider-magnified .lg-slider-fill {
-  --lg-travel: calc((100% - 36px) * var(--lg-progress));
+  --lg-travel: calc((100% - 36px) * var(--lg-shown, var(--lg-progress)));
   width: calc(
     var(--lg-travel) + min(18px, var(--lg-travel) * 4) + max(0px, 18px - (100% - 36px - var(--lg-travel)) * 4)
   );
@@ -1303,7 +1314,7 @@
 
 .lg-slider-thumb {
   top: 0;
-  left: calc((100% - 36px) * var(--lg-progress) - 12px);
+  left: calc((100% - 36px) * var(--lg-shown, var(--lg-progress)) - 12px);
   width: 60px;
   height: 40px;
   scale: 0.6;

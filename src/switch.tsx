@@ -41,8 +41,9 @@ const LENS: LensOptions = {
 };
 
 // WebKit filters too slowly to keep up with a drag, so there the thumb draws
-// the same lens (see optics.ts): the track a little smaller, bent at its rim.
-const OPTIC: Optic["tune"] = { depth: 0.35, bend: 0.6, dispersion: 0.5, blur: 1, zoom: 0.8, saturate: 1.45, rim: 0.9 };
+// the same lens (see optics.ts): the track a little smaller, bent at its rim,
+// lit more softly than the rest of the glass so its white edge doesn't glare.
+const OPTIC: Optic["tune"] = { depth: 0.35, bend: 0.6, dispersion: 0.5, blur: 1, zoom: 0.8, saturate: 1.45, rim: 0.55 };
 
 const STEPS = 20;
 

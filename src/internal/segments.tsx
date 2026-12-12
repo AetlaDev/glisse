@@ -24,7 +24,7 @@ import { held } from "./hold";
 import { useLayout } from "./layout";
 import { createBackdropLens, createLens, quiet, understudy, unseen, type LensOptions } from "./lens";
 import { kindOf, refractSelection, refractsBackdrop, rehearsing, useRefraction } from "./refraction";
-import { createSpring } from "./spring";
+import { createSpeed, createSpring } from "./spring";
 
 /** One choice: a tab bar's tab, which may have an icon or a link, or a segment. */
 export interface SegmentItem {
@@ -64,10 +64,24 @@ interface Controller {
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-const REST = [1024, 58.9, 676, 47.8] as const;
+// Choosing a tab, the selection springs to it, a little past it, and settles:
+// ζ of about 0.62, as iOS 26's shows, over about two thirds of a second.
+const REST = [190, 17, 240, 20] as const;
 // How far the lens lifts before it drops under the labels on a light page.
 const UNDER = 0.5;
-const DRAG = [2500, 94, 576, 44.2] as const;
+// Dragged, it's softer: the selection trails the pointer instead of being
+// pinned under it, catches up with a settle of its own, and lifts past its
+// size and sinks below it as it comes and goes.
+const DRAG = [400, 21, 310, 18] as const;
+// The fastest a drag throws the selection, in the bar's own pixels a second.
+const THROWN = 520;
+// The fastest the lens slides to a pressed tab, in tabs a second. A tab far
+// down the bar takes longer to reach rather than being reached any faster.
+const SPEED = 10;
+// Dragged, the lens is glass being pulled: at this many tabs a second of drag
+// it's drawn out by PULL of its width, and thinned across by most of that.
+const PULL = 0.19;
+const PULL_AT = 5;
 
 // Lifted, the selection is a lens over the labels, bending them at its rim
 // as iOS 26.1's tab bar lens does, measured at 3x through gradient and dot
@@ -84,7 +98,7 @@ const LENS: LensOptions = {
   strengthProperty: "--lg-tab-bend",
   dispersion: 4,
   dispersionProperty: "--lg-tab-dispersion",
-  depth: 4,
+  depth: 6,
   dome: 0,
   splay: 1,
   ink: true,
@@ -92,16 +106,18 @@ const LENS: LensOptions = {
   lightLifts: true,
 };
 
-// A segmented control's lens bends its labels with Aave's toggle group's
-// shape: a narrower band and a little dispersion.
-// --lg-segment-bend overrides the strength.
+// A segmented control's lens is the tab bar's, at a control's size.
+// --lg-segment-bend overrides the strength, --lg-segment-dispersion the split.
 const SEGMENT_LENS: LensOptions = {
-  strength: 0.3,
+  strength: 0.2,
   strengthProperty: "--lg-segment-bend",
-  dispersion: 0.1,
-  depth: 2.5,
+  dispersion: 4,
+  dispersionProperty: "--lg-segment-dispersion",
+  depth: 6,
   dome: 0,
   splay: 1,
+  ink: true,
+  blur: 3,
   lightLifts: true,
 };
 
@@ -125,7 +141,19 @@ function attach(
   let shown = false;
   let settleFrame = 0;
   let gesture: { id: number; x: number; anchor: number; moved: boolean; box: DOMRect; scale: number; at: number } | null = null;
-  const state = { x: 0, lift: 0 };
+  // How fast a drag is moving, and what it throws the selection with when it
+  // lets go: a flicked selection carries past its tab and springs back.
+  const speed = createSpeed();
+  // The pull is read every frame a drag lasts, not only when the pointer moves:
+  // glass a pointer has stopped pulling on relaxes, and one dragged fast stays
+  // drawn out for as long as it's moving.
+  let pullFrame = 0;
+  const readPull = () => {
+    pullFrame = gesture?.moved ? requestAnimationFrame(readPull) : 0;
+    stretch.set(Math.tanh(Math.abs(speed.read()) / (slot * PULL_AT)));
+  };
+  let thrown = 0;
+  const state = { x: 0, lift: 0, stretch: 0 };
   // Through the lifted lens, the labels in full colour stand in for the tint,
   // refracted; at rest the tint shows the selected label.
   const refraction = createLens(lens, lensed, options, labels);
@@ -152,14 +180,19 @@ function attach(
   };
 
   const paint = () => {
-    const { x, lift } = state;
-    const sx = 1 + (growX / width) * lift;
-    const sy = 1 + (growY / height) * lift;
+    const { x, lift, stretch } = state;
+    const growthX = 1 + (growX / width) * lift;
+    const growthY = 1 + (growY / height) * lift;
+    // Stretched along the travel, thinner across it: what's pulled holds the
+    // shape of the pull. The labels behind it are scaled back (see row), so
+    // only the glass is drawn out.
+    const sx = growthX * (1 + PULL * stretch);
+    const sy = growthY * (1 - 0.8 * PULL * stretch);
     const transform = `translateX(${x}px) scale(${sx}, ${sy})`;
     lens.style.transform = tint.style.transform = transform;
     if (thumb) thumb.style.transform = transform;
     lens.style.setProperty("--lg-lift", String(clamp(lift, 0, 1)));
-    lens.style.setProperty("--lg-lift-y", String(sy));
+    lens.style.setProperty("--lg-lift-y", String(growthY));
     // The tint's row of labels sits where the labels do, against the tint's
     // scale about its centre and its inset in its slot.
     row.style.transform = `scale(${1 / sx}, ${1 / sy}) translate(${-x + (sx - 1) * (inset + width / 2)}px, ${(sy - 1) * (inset + height / 2)}px)`;
@@ -192,12 +225,22 @@ function attach(
     state.lift = value;
     paint();
   });
+  // The pull eases back to nothing with the drag, without a wobble of its own.
+  const stretch = createSpring(0, 1400, 74, (value) => {
+    state.stretch = value;
+    paint();
+  });
 
   const move = (target: number, lifted: boolean, instant = false) => {
     const [slideStiffness, slideDamping, liftStiffness, liftDamping] = gesture ? DRAG : REST;
-    x.tune(slideStiffness, slideDamping);
+    // Dragged, it follows the pointer however fast that goes; animated, it
+    // keeps to SPEED, so a tab far down the bar is reached later, not sooner.
+    x.tune(slideStiffness, slideDamping, gesture?.moved ? Infinity : slot * SPEED);
     lift.tune(liftStiffness, liftDamping);
-    x.set(target, instant);
+    // Let go of while still moving, the selection is thrown at the pointer's
+    // speed: it carries past its tab, then the spring brings it back.
+    x.set(target, instant, thrown && !gesture && !instant ? thrown : undefined);
+    thrown = 0;
     lift.set(lifted ? 1 : 0, instant);
   };
 
@@ -210,6 +253,7 @@ function attach(
     if (show) delete bar.dataset.hidden;
     else bar.dataset.hidden = "";
     if (show) move(active * slot, false, instant || !shown);
+    else thrown = 0;
     shown = show;
   };
 
@@ -227,6 +271,9 @@ function attach(
   const release = () => {
     const old = gesture;
     gesture = null;
+    cancelAnimationFrame(pullFrame);
+    pullFrame = 0;
+    stretch.set(0);
     delete bar.dataset.lifted;
     delete lens.dataset.pressed;
     if (old && bar.hasPointerCapture(old.id)) bar.releasePointerCapture(old.id);
@@ -260,6 +307,7 @@ function attach(
       scale: bar.offsetWidth && box.width ? box.width / bar.offsetWidth : 1,
       at: performance.now(),
     };
+    speed.sample(gesture.anchor);
     suppressClick = false;
     bar.dataset.lifted = "";
     bar.dataset.refracting = "";
@@ -276,7 +324,14 @@ function attach(
       gesture.moved = true;
       bar.setPointerCapture(event.pointerId);
     }
-    if (gesture.moved) move(position(event), true);
+    if (gesture.moved) {
+      const at = position(event);
+      speed.sample(at);
+      move(at, true);
+      // Dragged fast, the lens is drawn out along its travel, for as long as
+      // it's being dragged: see readPull.
+      if (!pullFrame) pullFrame = requestAnimationFrame(readPull);
+    }
     light(event, gesture.box, gesture.scale);
   };
 
@@ -286,6 +341,9 @@ function attach(
     // tab's bubbling capture-loss event is a handoff, not the end of the drag.
     if (event.type === "lostpointercapture" && event.target !== bar) return;
     const index = Math.round(position(event) / slot);
+    // A drag let go of while still moving throws the selection: it carries
+    // past wherever it was dropped, then settles.
+    thrown = gesture.moved ? clamp(speed.read(), -THROWN, THROWN) : 0;
     const { moved, box } = release()!;
     // A drag selects wherever it leaves the lens, even released off the bar.
     // A tap only counts if it ends on the bar, as with a button.
@@ -392,8 +450,11 @@ function attach(
     destroy() {
       ready();
       cancelAnimationFrame(settleFrame);
+      cancelAnimationFrame(pullFrame);
+      pullFrame = 0;
       x.stop();
       lift.stop();
+      stretch.stop();
       refraction.destroy();
       backdrop?.destroy();
       observer.disconnect();
